@@ -7,6 +7,7 @@ use App\Models\Household;
 use App\Models\Invoice;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
@@ -48,6 +49,33 @@ class PortalTest extends TestCase
         foreach (['/', '/invoices', '/invoices/'.$invoice->id, '/finances', '/directory', '/documents', '/admin', '/admin/payments/new/'.$admin->household_id] as $path) {
             $this->actingAs($admin)->get($path)->assertOk();
         }
+    }
+
+    public function test_overview_shows_administrators_what_each_unit_owes(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        $owing = Household::factory()->create(['client_name' => 'Owing Household']);
+        Invoice::factory()->create(['household_id' => $owing->id, 'total_cents' => 43000, 'historical_paid_cents' => 13000]);
+        Invoice::factory()->create(['household_id' => $owing->id, 'total_cents' => 25000, 'due_on' => now()->subDays(10)->toDateString()]);
+        Invoice::factory()->create(['household_id' => $owing->id, 'total_cents' => 99900, 'void_reason' => 'Issued in error']);
+        $former = Household::factory()->create(['unit_id' => $owing->unit_id, 'client_name' => 'Former Owner', 'active' => false]);
+        Invoice::factory()->create(['household_id' => $former->id, 'total_cents' => 10000]);
+        $unitNumber = fn (Household $household): int => (int) DB::table('units')->where('id', $household->unit_id)->value('number');
+
+        $response = $this->actingAs($admin)->get('/')->assertOk()
+            ->assertSeeInOrder(['Outstanding by unit', 'Owing Household', 'Includes $100.00 billed to a former owner', '$250.00', '$650.00']);
+        $units = $response->viewData('unitBalances')->keyBy('number');
+        $this->assertCount(2, $units);
+        $this->assertSame(
+            ['households' => 'Owing Household', 'open_invoices' => 3, 'outstanding_cents' => 65000, 'overdue_cents' => 25000, 'former_owner_cents' => 10000],
+            collect((array) $units[$unitNumber($owing)])->except('number')->all(),
+        );
+        $this->assertSame(0, $units[$unitNumber($admin->household)]->outstanding_cents);
+        $this->assertSame($response->viewData('outstanding'), $units->sum('outstanding_cents'));
+
+        $resident = User::factory()->create(['household_id' => $owing->id]);
+        $this->actingAs($resident)->get('/')->assertOk()->assertDontSee('Outstanding by unit')->assertDontSee('Former Owner');
+        $this->assertCount(0, $this->get('/')->viewData('unitBalances'));
     }
 
     public function test_email_code_is_single_use_and_unknown_email_gets_same_response(): void

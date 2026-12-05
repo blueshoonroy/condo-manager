@@ -6,6 +6,7 @@ use App\Models\Household;
 use App\Models\Invoice;
 use App\Services\FinanceService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -13,12 +14,46 @@ class PortalController extends Controller
 {
     public function dashboard(Request $request, FinanceService $finance): View
     {
-        $invoices = Invoice::visibleTo($request->user())->orderByDesc('issued_on')->get();
-        $outstanding = $invoices->sum(fn ($invoice) => $invoice->balanceCents());
+        $invoices = Invoice::visibleTo($request->user())->with('household')->orderByDesc('issued_on')->get();
+        $balances = $invoices->mapWithKeys(fn (Invoice $invoice) => [$invoice->id => $invoice->balanceCents()]);
         $unitId = $request->user()->household->unit_id;
         $dues = DB::table('dues_rates')->where('unit_id', $unitId)->where('effective_on', '<=', now('America/Chicago')->toDateString())->orderByDesc('effective_on')->value('amount_cents');
 
-        return view('dashboard', ['invoices' => $invoices->take(5), 'outstanding' => $outstanding, 'dues' => $dues, 'finance' => $finance->snapshot(), 'transactions' => DB::table('bank_transactions')->whereNull('removed_at')->orderByDesc('posted_on')->orderByDesc('id')->limit(5)->get()]);
+        return view('dashboard', [
+            'invoices' => $invoices->take(5), 'outstanding' => $balances->sum(), 'dues' => $dues, 'finance' => $finance->snapshot(),
+            'unitBalances' => $request->user()->is_admin ? $this->unitBalances($invoices, $balances) : collect(),
+            'transactions' => DB::table('bank_transactions')->whereNull('removed_at')->orderByDesc('posted_on')->orderByDesc('id')->limit(5)->get(),
+        ]);
+    }
+
+    /**
+     * What every unit in the building still owes on its invoices.
+     *
+     * A unit's figure includes unpaid invoices billed to its former owners, so the rows add up to the
+     * association total. That part is reported separately so it is not read as the current household's debt.
+     *
+     * @param  Collection<int, Invoice>  $invoices
+     * @param  Collection<int, int>  $balances  Remaining balance in cents, keyed by invoice id.
+     * @return Collection<int, object{number: int, households: string, open_invoices: int, outstanding_cents: int, overdue_cents: int, former_owner_cents: int}>
+     */
+    private function unitBalances(Collection $invoices, Collection $balances): Collection
+    {
+        $today = now('America/Chicago')->toDateString();
+        $households = Household::where('active', true)->orderBy('client_name')->get()->groupBy('unit_id');
+        $balanceOf = fn (Invoice $invoice): int => $balances[$invoice->id];
+
+        return DB::table('units')->orderBy('number')->get()->map(function (object $unit) use ($invoices, $households, $balanceOf, $today): object {
+            $open = $invoices->where('unit_id', $unit->id)->filter(fn (Invoice $invoice) => $balanceOf($invoice) > 0);
+
+            return (object) [
+                'number' => $unit->number,
+                'households' => $households->get($unit->id, collect())->pluck('client_name')->join(', '),
+                'open_invoices' => $open->count(),
+                'outstanding_cents' => $open->sum($balanceOf),
+                'overdue_cents' => $open->filter(fn (Invoice $invoice) => $invoice->due_on->toDateString() < $today)->sum($balanceOf),
+                'former_owner_cents' => $open->filter(fn (Invoice $invoice) => ! $invoice->household->active)->sum($balanceOf),
+            ];
+        });
     }
 
     public function invoices(Request $request): View
