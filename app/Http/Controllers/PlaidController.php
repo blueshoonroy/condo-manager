@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Jobs\SyncPlaid;
 use App\Services\PlaidService;
+use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -81,15 +82,17 @@ class PlaidController extends Controller
         } catch (\Throwable) {
             return back()->withErrors(['bank' => 'Could not select the bank account. Refresh and try again.']);
         }
-        SyncPlaid::dispatch(true);
+        SyncPlaid::dispatch();
 
         return redirect()->route('admin.bank')->with('status', 'Account selected. The first sync is queued.');
     }
 
     public function sync(Request $request): RedirectResponse|JsonResponse
     {
-        SyncPlaid::dispatch(true);
+        SyncPlaid::dispatch();
+        // Plaid Link posts here as JSON once a bank sign-in through Reconnect bank login succeeds.
         if ($request->expectsJson()) {
+            Audit::record('bank.reconnected', config('services.plaid.environment'), [], $request->user()->id);
             $request->session()->forget(['plaid_link_token', 'plaid_link_expires', 'plaid_link_update']);
 
             return response()->json(['redirect' => route('admin.bank')]);

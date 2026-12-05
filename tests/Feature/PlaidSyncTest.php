@@ -10,6 +10,7 @@ use App\Services\FinanceService;
 use App\Services\PaymentService;
 use App\Services\PlaidService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Crypt;
@@ -53,7 +54,7 @@ class PlaidSyncTest extends TestCase
         Http::fake([
             '*/transactions/sync' => Http::response($page),
             '*/item/get' => Http::response($item ?? $this->item()),
-            '*/accounts/balance/get' => Http::response(['accounts' => [['account_id' => 'account', 'balances' => ['current' => 12345.67, 'available' => 12000, 'iso_currency_code' => 'USD']]]]),
+            '*/accounts/get' => Http::response(['accounts' => [['account_id' => 'account', 'balances' => ['current' => 12345.67, 'available' => 12000, 'iso_currency_code' => 'USD']]]]),
         ]);
     }
 
@@ -79,71 +80,85 @@ class PlaidSyncTest extends TestCase
             ->assertSee('Newest transaction from Plaid: 2026-09-10');
 
         $this->fakeSync($this->page(cursor: 'cursor-2'));
-        app(PlaidService::class)->sync(true);
+        app(PlaidService::class)->sync();
         $this->assertSame(1234567, app(FinanceService::class)->snapshot()['balance']);
         $this->get('/admin/bank/connect')->assertOk()->assertDontSee('Plaid has not received new data');
     }
 
-    public function test_cached_balance_is_labelled_until_a_live_balance_check_succeeds(): void
+    public function test_balance_is_plaids_cached_reading_and_never_a_live_bank_sign_in(): void
     {
         $id = $this->connection();
         $updatedAt = now()->subHours(5)->startOfSecond();
-        Http::swap(new Factory);
-        Http::preventStrayRequests();
-        Http::fake([
-            '*/transactions/sync' => Http::response($this->page()),
-            '*/item/get' => Http::response($this->item($updatedAt->toIso8601ZuluString())),
-            '*/accounts/balance/get' => Http::response(['error_code' => 'MFA_NOT_SUPPORTED', 'error_type' => 'ITEM_ERROR'], 400),
-            '*/accounts/get' => Http::response(['accounts' => [['account_id' => 'account', 'balances' => ['current' => 9876.54, 'available' => 9000, 'iso_currency_code' => 'USD']]]]),
-        ]);
-        app(PlaidService::class)->sync(true);
-        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'balance_cents' => 987654, 'live_balance_error' => 'MFA_NOT_SUPPORTED']);
+        // fakeSync() rejects any request it does not fake, so a live accounts/balance/get call would fail this test.
+        $this->fakeSync($this->page(), $this->item($updatedAt->toIso8601ZuluString()));
+        app(PlaidService::class)->sync();
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/accounts/get'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'accounts/balance/get'));
+        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'balance_cents' => 1234567, 'available_cents' => 1200000]);
+        $this->assertNotNull(DB::table('plaid_connections')->find($id)->balance_fetched_at);
         $snapshot = app(FinanceService::class)->snapshot();
-        $this->assertSame(987654, $snapshot['balance']);
+        $this->assertSame(1234567, $snapshot['balance']);
         $this->assertSame('Bank balance as of Plaid\'s last bank update, '.$updatedAt->timezone('America/Chicago')->format('M j, g:i a T'), $snapshot['balance_caption']);
-        $this->actingAs(User::factory()->create(['is_admin' => true]))->get('/admin/bank/connect')->assertOk()->assertSee('The live balance check failed (MFA_NOT_SUPPORTED)');
-
-        $this->fakeSync($this->page(cursor: 'cursor-2'));
-        app(PlaidService::class)->sync(true);
-        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'balance_cents' => 1234567, 'live_balance_error' => null]);
-        $this->assertStringStartsWith('Bank balance fetched ', app(FinanceService::class)->snapshot()['balance_caption']);
     }
 
     public function test_plaid_login_error_is_surfaced_after_transactions_import(): void
     {
         $id = $this->connection();
         $this->fakeSync($this->page([$this->transaction('credit')]), $this->item(errorCode: 'ITEM_LOGIN_REQUIRED'));
-        (new SyncPlaid(true))->handle(app(PlaidService::class));
+        (new SyncPlaid)->handle(app(PlaidService::class));
         $this->assertDatabaseCount('bank_transactions', 1);
         $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'cursor' => 'cursor-1', 'status' => 'needs_login', 'error_code' => 'ITEM_LOGIN_REQUIRED']);
         $this->assertNotNull(DB::table('plaid_connections')->find($id)->data_updated_at);
     }
 
-    public function test_blocked_live_balance_falls_back_to_cached_balance_and_clears_the_error(): void
+    public function test_sync_failures_and_recoveries_are_logged_once_per_change(): void
     {
         $id = $this->connection();
-        DB::table('plaid_connections')->where('id', $id)->update(['status' => 'error', 'error_code' => 'MFA_NOT_SUPPORTED']);
         Http::swap(new Factory);
         Http::preventStrayRequests();
-        Http::fake([
-            '*/transactions/sync' => Http::response($this->page([$this->transaction('credit')])),
-            '*/item/get' => Http::response($this->item()),
-            '*/accounts/balance/get' => Http::response(['error_code' => 'MFA_NOT_SUPPORTED', 'error_type' => 'ITEM_ERROR'], 400),
-            '*/accounts/get' => Http::response(['accounts' => [['account_id' => 'account', 'balances' => ['current' => 9876.54, 'available' => 9000, 'iso_currency_code' => 'USD']]]]),
-        ]);
-        (new SyncPlaid(true))->handle(app(PlaidService::class));
-        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'balance_cents' => 987654, 'status' => 'connected', 'error_code' => null, 'live_balance_error' => 'MFA_NOT_SUPPORTED']);
-        $this->assertNotNull(DB::table('plaid_connections')->find($id)->balance_fetched_at);
+        Http::fake(['*/transactions/sync' => Http::response(['error_code' => 'ITEM_LOGIN_REQUIRED', 'error_type' => 'ITEM_ERROR'], 400)]);
+        (new SyncPlaid)->handle(app(PlaidService::class));
+        (new SyncPlaid)->handle(app(PlaidService::class));
+        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'status' => 'needs_login', 'error_code' => 'ITEM_LOGIN_REQUIRED']);
+        $this->assertSame(1, DB::table('audit_events')->where('action', 'bank.sync_failed')->where('subject', 'ITEM_LOGIN_REQUIRED')->count());
+
+        $this->fakeSync($this->page([$this->transaction('credit')]));
+        (new SyncPlaid)->handle(app(PlaidService::class));
+        (new SyncPlaid)->handle(app(PlaidService::class));
+        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'status' => 'connected', 'error_code' => null, 'balance_cents' => 1234567]);
+        $this->assertSame(1, DB::table('audit_events')->where('action', 'bank.sync_recovered')->where('subject', 'ITEM_LOGIN_REQUIRED')->count());
+        $this->assertSame(1, DB::table('audit_events')->where('action', 'bank.sync_failed')->count());
+    }
+
+    public function test_unreachable_plaid_keeps_the_last_balance_and_logs_what_failed(): void
+    {
+        $id = $this->connection();
+        $this->fakeSync($this->page());
+        (new SyncPlaid)->handle(app(PlaidService::class));
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake([
             '*/transactions/sync' => Http::response($this->page(cursor: 'cursor-2')),
             '*/item/get' => Http::response($this->item()),
-            '*/accounts/balance/get' => Http::response(['error_code' => 'MFA_NOT_SUPPORTED'], 400),
-            '*/accounts/get' => Http::response(['error_code' => 'ITEM_LOGIN_REQUIRED'], 400),
+            '*/accounts/get' => Http::failedConnection(),
         ]);
-        (new SyncPlaid(true))->handle(app(PlaidService::class));
-        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'balance_cents' => 987654, 'status' => 'error', 'error_code' => 'MFA_NOT_SUPPORTED']);
+        (new SyncPlaid)->handle(app(PlaidService::class));
+        $this->assertDatabaseHas('plaid_connections', ['id' => $id, 'cursor' => 'cursor-2', 'balance_cents' => 1234567, 'status' => 'error', 'error_code' => 'SYNC_FAILED']);
+        $event = DB::table('audit_events')->where('action', 'bank.sync_failed')->sole();
+        $this->assertSame('SYNC_FAILED', $event->subject);
+        $this->assertSame(['exception' => ConnectionException::class], json_decode($event->details, true));
+    }
+
+    public function test_reconnecting_the_bank_login_is_recorded_in_the_activity_log(): void
+    {
+        $this->connection();
+        Queue::fake();
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->actingAs($admin)->postJson('/admin/bank/sync')->assertOk()->assertJson(['redirect' => route('admin.bank')]);
+        $this->assertDatabaseHas('audit_events', ['action' => 'bank.reconnected', 'user_id' => $admin->id]);
+        $this->post('/admin/bank/sync')->assertRedirect();
+        Queue::assertPushed(SyncPlaid::class);
+        $this->assertSame(1, DB::table('audit_events')->where('action', 'bank.reconnected')->count());
     }
 
     public function test_sandbox_data_never_enters_resident_finances(): void
@@ -305,7 +320,7 @@ class PlaidSyncTest extends TestCase
         app(PlaidService::class)->sync();
         Http::swap(new Factory);
         Http::preventStrayRequests();
-        Http::fake(['*/item/get' => Http::response($this->item()), '*/transactions/sync' => Http::sequence()
+        Http::fake(['*/item/get' => Http::response($this->item()), '*/accounts/get' => Http::response(['accounts' => [['account_id' => 'account', 'balances' => ['current' => 12345.67, 'available' => 12000, 'iso_currency_code' => 'USD']]]]), '*/transactions/sync' => Http::sequence()
             ->push($this->page([$this->transaction('posted')], cursor: 'page-2', more: true))
             ->push($this->page(removed: [['transaction_id' => 'pending']], cursor: 'page-3'))]);
         app(PlaidService::class)->sync();

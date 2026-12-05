@@ -108,7 +108,7 @@ class PlaidService
             DB::table('plaid_connections')->where('id', $connection->id)->update([
                 'account_id' => $account['account_id'], 'account_name' => $account['name'], 'mask' => $account['mask'],
                 'starts_on' => $startsOn, 'status' => 'connected', 'balance_cents' => null, 'available_cents' => null,
-                'balance_fetched_at' => null, 'live_balance_error' => null, 'data_updated_at' => null, 'synced_at' => null, 'updated_at' => now(),
+                'balance_fetched_at' => null, 'data_updated_at' => null, 'synced_at' => null, 'updated_at' => now(),
             ]);
             Audit::record('bank.account_selected', 'connection:'.$connection->id, ['starts_on' => $startsOn], $actor);
         });
@@ -125,7 +125,7 @@ class PlaidService
         Audit::record('bank.disconnected', 'connection:'.$connection->id, [], $actor);
     }
 
-    public function sync(bool $forceBalance = false): void
+    public function sync(): void
     {
         $connection = $this->connection();
         if (! $connection?->account_id || ! $connection->access_token || $connection->status === 'disconnected') {
@@ -179,31 +179,7 @@ class PlaidService
             DB::table('plaid_connections')->where('id', $connection->id)->update(['cursor' => $cursor, 'synced_at' => now(), 'status' => 'connected', 'error_code' => null, 'updated_at' => now()]);
         });
         $this->recordBankStatus($connection, $token);
-        if ($forceBalance || ! $connection->balance_fetched_at || now()->subHours(6)->gte($connection->balance_fetched_at)) {
-            // Balance requests sign in to the bank live, which some logins block with MFA. Plaid's cached
-            // balance from the transaction refresh is the fallback, so a blocked live check never fails the sync,
-            // but the failure is kept so the balance is labelled as cached rather than live.
-            $liveBalanceError = null;
-            try {
-                $accounts = $this->request('accounts/balance/get', ['access_token' => $token, 'options' => ['account_ids' => [$connection->account_id]]]);
-            } catch (\RuntimeException $liveBalanceFailure) {
-                try {
-                    $accounts = $this->request('accounts/get', ['access_token' => $token, 'options' => ['account_ids' => [$connection->account_id]]]);
-                } catch (\RuntimeException) {
-                    throw $liveBalanceFailure;
-                }
-                $liveBalanceError = $liveBalanceFailure->getMessage();
-            }
-            $account = collect($accounts['accounts'])->firstWhere('account_id', $connection->account_id);
-            if (! $account || ($account['balances']['iso_currency_code'] ?? null) !== 'USD') {
-                throw new \RuntimeException('ACCOUNT_NOT_AVAILABLE');
-            }
-            DB::table('plaid_connections')->where('id', $connection->id)->where('access_token', $connection->access_token)->update([
-                'balance_cents' => $account['balances']['current'] === null ? null : $this->cents($account['balances']['current']),
-                'available_cents' => $account['balances']['available'] === null ? null : $this->cents($account['balances']['available']),
-                'balance_fetched_at' => now(), 'live_balance_error' => $liveBalanceError, 'updated_at' => now(),
-            ]);
-        }
+        $this->recordBalance($connection, $token);
     }
 
     /**
@@ -231,6 +207,26 @@ class PlaidService
         if ($itemError !== null) {
             throw new \RuntimeException(is_string($itemError) && preg_match('/^[A-Z_]{1,80}$/D', $itemError) ? $itemError : 'PLAID_ITEM_ERROR');
         }
+    }
+
+    /**
+     * Store the balance Plaid read at its last bank update.
+     *
+     * This never asks Plaid for a live balance. A live request makes Plaid sign in to the bank unattended, and
+     * BMO answers that with a verification code nobody is there to enter, which leaves the login needing repair.
+     */
+    private function recordBalance(object $connection, string $token): void
+    {
+        $accounts = $this->request('accounts/get', ['access_token' => $token, 'options' => ['account_ids' => [$connection->account_id]]]);
+        $account = collect($accounts['accounts'])->firstWhere('account_id', $connection->account_id);
+        if (! $account || ($account['balances']['iso_currency_code'] ?? null) !== 'USD') {
+            throw new \RuntimeException('ACCOUNT_NOT_AVAILABLE');
+        }
+        DB::table('plaid_connections')->where('id', $connection->id)->where('access_token', $connection->access_token)->update([
+            'balance_cents' => $account['balances']['current'] === null ? null : $this->cents($account['balances']['current']),
+            'available_cents' => $account['balances']['available'] === null ? null : $this->cents($account['balances']['available']),
+            'balance_fetched_at' => now(), 'updated_at' => now(),
+        ]);
     }
 
     private function cents(int|float|string $amount): int

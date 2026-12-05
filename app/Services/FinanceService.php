@@ -23,14 +23,13 @@ class FinanceService
         if ($hasBankBalance) {
             $balance = (int) $plaid->balance_cents;
         }
-        // When the live check failed, the balance is Plaid's cached copy, as current as Plaid's last bank refresh.
-        $cachedBalance = $hasBankBalance && $plaid->live_balance_error && $plaid->data_updated_at;
         $month = now('America/Chicago')->startOfMonth()->toDateString();
 
         return [
             'balance' => $balance, 'checkpoint' => $checkpoint, 'as_of' => $checkpoint ? max($checkpoint->as_of, $latest ?? $checkpoint->as_of) : $latest,
-            'balance_caption' => $hasBankBalance ? ($cachedBalance ? 'Bank balance as of Plaid\'s last bank update, '.$this->chicagoTime($plaid->data_updated_at) : 'Bank balance fetched '.$this->chicagoTime($plaid->balance_fetched_at)) : ($balance !== null ? 'Calculated through '.max($checkpoint->as_of, $latest ?? $checkpoint->as_of) : 'A verified bank balance or Plaid connection is needed'),
-            'bank_notice' => $hasBankBalance ? (! $plaidFresh ? 'Bank updates need attention. This is the last retrieved balance, not a current live reading.' : 'Plaid updates transactions hourly and retrieves a bank balance every six hours. The bank may take longer to post new activity.') : ($plaid ? 'Plaid bank updates need attention. This balance is calculated from the verified checkpoint plus synced and uploaded activity.' : 'Balances depend on complete CSV uploads and a verified bank checkpoint.'),
+            // The balance is Plaid's own reading, so it is only as current as Plaid's last update from the bank.
+            'balance_caption' => $hasBankBalance ? ($plaid->data_updated_at ? 'Bank balance as of Plaid\'s last bank update, '.$this->chicagoTime($plaid->data_updated_at) : 'Bank balance fetched '.$this->chicagoTime($plaid->balance_fetched_at)) : ($balance !== null ? 'Calculated through '.max($checkpoint->as_of, $latest ?? $checkpoint->as_of) : 'A verified bank balance or Plaid connection is needed'),
+            'bank_notice' => $hasBankBalance ? (! $plaidFresh ? 'Bank updates need attention. This is the last retrieved balance, not a current live reading.' : 'Plaid checks hourly for new transactions and the bank balance. The bank may take longer to post new activity.') : ($plaid ? 'Plaid bank updates need attention. This balance is calculated from the verified checkpoint plus synced and uploaded activity.' : 'Balances depend on complete CSV uploads and a verified bank checkpoint.'),
             'income' => (int) DB::table('bank_transactions')->whereNull('removed_at')->where('posted_on', '>=', $month)->where('amount_cents', '>', 0)->sum('amount_cents'),
             'expenses' => -(int) DB::table('bank_transactions')->whereNull('removed_at')->where('posted_on', '>=', $month)->where('amount_cents', '<', 0)->sum('amount_cents'),
             'last_import' => DB::table('import_batches')->where('kind', 'bank')->where('status', 'applied')->max('updated_at'),
