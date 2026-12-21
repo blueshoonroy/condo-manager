@@ -34,6 +34,27 @@ class PortalTest extends TestCase
         $this->post('/admin/balance', [])->assertForbidden();
     }
 
+    public function test_administrator_can_filter_invoices_by_unit(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        $household = Household::factory()->create();
+        $former = Household::factory()->create(['unit_id' => $household->unit_id, 'active' => false]);
+        $paid = Invoice::factory()->create(['household_id' => $household->id, 'total_cents' => 43000, 'historical_paid_cents' => 43000]);
+        $formerOwner = Invoice::factory()->create(['household_id' => $former->id, 'total_cents' => 43000]);
+        $other = Invoice::factory()->create();
+        $number = DB::table('units')->where('id', $household->unit_id)->value('number');
+
+        $response = $this->actingAs($admin)->get('/invoices?unit='.$number)->assertOk()->assertSee('<option value="'.$number.'" selected>', false);
+        $this->assertEqualsCanonicalizing([$paid->id, $formerOwner->id], $response->viewData('invoices')->pluck('id')->all());
+        $this->assertSame([$paid->id], $this->get('/invoices?status=paid&unit='.$number)->viewData('invoices')->pluck('id')->all());
+        $this->assertCount(3, $this->get('/invoices?unit=')->viewData('invoices'));
+        $this->get('/invoices?unit=9999')->assertSessionHasErrors('unit');
+
+        $resident = User::factory()->create(['household_id' => $other->household_id]);
+        $this->actingAs($resident)->get('/invoices?unit='.$number)->assertOk()->assertDontSee('All units')
+            ->assertDontSee($paid->number)->assertDontSee($formerOwner->number);
+    }
+
     public function test_former_owner_invoices_are_not_visible_to_current_unit_residents(): void
     {
         $resident = User::factory()->create();

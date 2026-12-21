@@ -58,13 +58,17 @@ class PortalController extends Controller
 
     public function invoices(Request $request): View
     {
-        $request->validate(['status' => 'nullable|in:paid,outstanding,overdue,void', 'q' => 'nullable|string|max:80']);
-        $invoices = Invoice::visibleTo($request->user())->with('household')->when($request->filled('q'), fn ($q) => $q->where('number', 'like', '%'.$request->string('q').'%'))->orderByDesc('issued_on')->get();
+        $request->validate(['status' => 'nullable|in:paid,outstanding,overdue,void', 'q' => 'nullable|string|max:80', 'unit' => 'nullable|integer|exists:units,number']);
+        $units = $request->user()->is_admin ? DB::table('units')->orderBy('number')->pluck('number', 'id') : collect();
+        $invoices = Invoice::visibleTo($request->user())->with('household')
+            ->when($request->filled('q'), fn ($q) => $q->where('number', 'like', '%'.$request->string('q').'%'))
+            ->when($request->filled('unit') && $units->isNotEmpty(), fn ($q) => $q->where('unit_id', $units->search($request->integer('unit'))))
+            ->orderByDesc('issued_on')->get();
         if ($request->filled('status')) {
             $invoices = $invoices->filter(fn ($i) => $request->status === 'outstanding' ? $i->balanceCents() > 0 : $i->status() === $request->status);
         }
 
-        return view('invoices', compact('invoices'));
+        return view('invoices', compact('invoices', 'units'));
     }
 
     public function invoice(Request $request, int $invoice): View
