@@ -11,6 +11,7 @@ use App\Http\Controllers\LiveBudgetController;
 use App\Http\Controllers\PlaidController;
 use App\Http\Controllers\PortalController;
 use App\Http\Controllers\ReconciliationController;
+use App\Http\Controllers\ReimbursementController;
 use App\Http\Middleware\ActiveResident;
 use App\Http\Middleware\Administrator;
 use Illuminate\Support\Facades\Route;
@@ -38,6 +39,9 @@ Route::middleware(['auth', ActiveResident::class])->group(function () {
     Route::get('/directory', [PortalController::class, 'directory'])->name('directory');
     Route::view('/documents', 'documents')->name('documents');
     Route::get('/services', [BuildingServiceController::class, 'index'])->name('services');
+    Route::get('/reimbursements', [ReimbursementController::class, 'index'])->name('reimbursements');
+    Route::post('/reimbursements', [ReimbursementController::class, 'store'])->middleware('throttle:10,1,reimbursements')->name('reimbursements.store');
+    Route::get('/reimbursements/{reimbursement}/receipt', [ReimbursementController::class, 'receipt'])->whereNumber('reimbursement')->name('reimbursements.receipt');
     Route::middleware(Administrator::class)->prefix('admin')->group(function () {
         Route::post('/budget/import', [BudgetController::class, 'import'])->name('admin.budget.import');
         Route::post('/budget/transactions/{transaction}', [LiveBudgetController::class, 'categorize'])->whereNumber('transaction')->name('admin.budget.categorize');
@@ -81,6 +85,7 @@ Route::middleware(['auth', ActiveResident::class])->group(function () {
         Route::get('/reconciliation/{run}', [ReconciliationController::class, 'show'])->whereNumber('run')->name('admin.reconciliation.run');
         Route::post('/reconciliation/suggestions/{suggestion}', [ReconciliationController::class, 'review'])->whereNumber('suggestion')->name('admin.reconciliation.review');
         Route::post('/invoices/{invoice}/void', [AdminController::class, 'void'])->whereNumber('invoice')->name('admin.void');
+        Route::post('/reimbursements/{reimbursement}/reimburse', [ReimbursementController::class, 'markReimbursed'])->whereNumber('reimbursement')->name('admin.reimbursements.reimburse');
         Route::post('/residents/{user}', [AdminController::class, 'resident'])->name('admin.resident');
         Route::post('/dues', [AdminController::class, 'dues'])->name('admin.dues');
     });
