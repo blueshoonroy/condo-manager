@@ -37,5 +37,17 @@
 </main>
 @auth<footer>1262 Bryn Mawr Association <span>Chicago, Illinois</span></footer>@endauth
 </div>
+@auth
+@if(!session('impersonated_user_id'))
+<section class="assistant no-print" id="assistant" data-url="{{ route('assistant') }}">
+    <button type="button" class="assistant-toggle" aria-expanded="false" aria-controls="assistant-panel"><span aria-hidden="true">✦</span>Ask about the building</button>
+    <div class="assistant-panel" id="assistant-panel" role="dialog" aria-label="Building assistant" hidden>
+        <header><div><strong>Building assistant</strong><small>Answers from the portal's records. It can't make changes.</small></div><button type="button" class="text-button" data-assistant-reset>New chat</button><button type="button" class="assistant-close" aria-label="Close assistant">×</button></header>
+        <div class="assistant-log" aria-live="polite"><p class="assistant-hint">Try “Who owes money right now?”, “What did we spend on ComEd this year?” or “Is unit 3 paid up?”</p></div>
+        <form class="assistant-form"><label class="sr-only" for="assistant-question">Your question</label><textarea id="assistant-question" rows="2" maxlength="2000" placeholder="Ask a question…" required></textarea><button class="button">Ask</button></form>
+    </div>
+</section>
+@endif
+@endauth
 </body>
 </html>

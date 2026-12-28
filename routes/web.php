@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\AssistantController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BudgetController;
 use App\Http\Controllers\BuildingServiceController;
@@ -42,6 +43,9 @@ Route::middleware(['auth', ActiveResident::class])->group(function () {
     Route::get('/reimbursements', [ReimbursementController::class, 'index'])->name('reimbursements');
     Route::post('/reimbursements', [ReimbursementController::class, 'store'])->middleware('throttle:10,1,reimbursements')->name('reimbursements.store');
     Route::get('/reimbursements/{reimbursement}/receipt', [ReimbursementController::class, 'receipt'])->whereNumber('reimbursement')->name('reimbursements.receipt');
+    Route::get('/assistant', [AssistantController::class, 'show'])->name('assistant');
+    Route::post('/assistant', [AssistantController::class, 'ask'])->middleware('throttle:20,10,assistant')->name('assistant.ask');
+    Route::delete('/assistant', [AssistantController::class, 'reset'])->name('assistant.reset');
     Route::middleware(Administrator::class)->prefix('admin')->group(function () {
         Route::post('/budget/import', [BudgetController::class, 'import'])->name('admin.budget.import');
         Route::post('/budget/transactions/{transaction}', [LiveBudgetController::class, 'categorize'])->whereNumber('transaction')->name('admin.budget.categorize');

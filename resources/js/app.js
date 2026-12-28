@@ -84,3 +84,80 @@ if (invoiceSelection) {
     boxes.forEach(box => box.addEventListener('change', update));
     update();
 }
+
+// Building assistant: a chat panel that asks Claude about the portal's records.
+const assistant = document.querySelector('#assistant');
+if (assistant) {
+    const toggle = assistant.querySelector('.assistant-toggle');
+    const panel = assistant.querySelector('.assistant-panel');
+    const log = assistant.querySelector('.assistant-log');
+    const form = assistant.querySelector('.assistant-form');
+    const input = form.querySelector('textarea');
+    const submit = form.querySelector('button');
+    const hint = log.querySelector('.assistant-hint');
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf };
+    let loaded = false;
+
+    const add = (role, text) => {
+        hint.hidden = true;
+        const bubble = document.createElement('p');
+        bubble.className = `assistant-message ${role}`;
+        bubble.textContent = text;
+        log.append(bubble);
+        log.scrollTop = log.scrollHeight;
+        return bubble;
+    };
+    const clear = () => { log.querySelectorAll('.assistant-message').forEach(bubble => bubble.remove()); hint.hidden = false; };
+    const setOpen = open => {
+        panel.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+        if (open) input.focus(); else toggle.focus();
+    };
+
+    toggle.addEventListener('click', async () => {
+        setOpen(true);
+        if (loaded) return;
+        loaded = true;
+        try {
+            const response = await fetch(assistant.dataset.url, { headers });
+            const data = await response.json();
+            data.messages.forEach(message => add(message.role, message.text));
+            if (!data.configured) add('error', 'The assistant isn\u2019t set up yet. An administrator needs to add an Anthropic API key.');
+        } catch {
+            loaded = false;
+        }
+    });
+    assistant.querySelector('.assistant-close').addEventListener('click', () => setOpen(false));
+    panel.addEventListener('keydown', event => { if (event.key === 'Escape') setOpen(false); });
+    assistant.querySelector('[data-assistant-reset]').addEventListener('click', async () => {
+        await fetch(assistant.dataset.url, { method: 'DELETE', headers });
+        clear();
+        input.focus();
+    });
+    input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const question = input.value.trim();
+        if (!question || submit.disabled) return;
+        add('user', question);
+        input.value = '';
+        submit.disabled = true;
+        const pending = add('assistant pending', 'Looking that up\u2026');
+        try {
+            const response = await fetch(assistant.dataset.url, { method: 'POST', headers, body: JSON.stringify({ question }) });
+            const data = await response.json().catch(() => ({}));
+            pending.remove();
+            if (response.ok) add('assistant', data.answer);
+            else add('error', response.status === 429 ? 'Too many questions in a short time. Please wait a few minutes.' : (data.message || 'Something went wrong. Please try again.'));
+        } catch {
+            pending.remove();
+            add('error', 'Couldn\u2019t reach the portal. Check your connection and try again.');
+        } finally {
+            submit.disabled = false;
+            input.focus();
+        }
+    });
+}

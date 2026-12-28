@@ -29,6 +29,11 @@ return [
         'key' => env('POSTMARK_API_KEY'),
     ],
 
+    'anthropic' => [
+        'key' => env('ANTHROPIC_API_KEY'),
+        'assistant_model' => env('ANTHROPIC_ASSISTANT_MODEL', 'claude-sonnet-5-6'),
+    ],
+
     'resend' => [
         'key' => env('RESEND_API_KEY'),
     ],
