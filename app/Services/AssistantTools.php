@@ -99,9 +99,9 @@ class AssistantTools
         }
 
         return [
-            ['name' => 'search_documents', 'description' => 'Find files in the association\'s shared Google Drive folder: bylaws, declarations, rules, meeting minutes, insurance, contracts, reserve studies and so on. Matches file and folder names and the text inside the files. Leave the query out to list every file.',
+            ['name' => 'search_documents', 'description' => 'Find files in the association\'s shared Google Drive folder: bylaws, declarations, rules, meeting minutes, insurance, contracts, invoices, financial reports, photos and so on. Matches file and folder names and the text inside the files. Leave the query out to list every file.',
                 'input_schema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string', 'description' => 'A few words to look for, e.g. "pet policy" or "2025 minutes".']]]],
-            ['name' => 'read_document', 'description' => 'Read one file from the association folder, by the id search_documents returned. Works for Google Docs, Sheets (first tab), Slides, PDFs and text files.',
+            ['name' => 'read_document', 'description' => 'Read one file from the association folder, by the id search_documents returned. Works for Google Docs, Sheets (first tab), Slides, Word, Excel and PowerPoint files, PDFs, photos and text files.',
                 'input_schema' => ['type' => 'object', 'properties' => ['file_id' => ['type' => 'string']], 'required' => ['file_id']]],
         ];
     }
@@ -119,6 +119,12 @@ class AssistantTools
             return [
                 ['type' => 'document', 'source' => ['type' => 'base64', 'media_type' => 'application/pdf', 'data' => $result['pdf_base64']], 'title' => $result['name']],
                 ['type' => 'text', 'text' => 'This is the PDF "'.$result['path'].'", last modified '.$result['modified'].'. Link: '.$result['link']],
+            ];
+        }
+        if (isset($result['image_base64'])) {
+            return [
+                ['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => $result['image_media_type'], 'data' => $result['image_base64']]],
+                ['type' => 'text', 'text' => 'This is the image "'.$result['path'].'", last modified '.$result['modified'].'. Link: '.$result['link']],
             ];
         }
 
@@ -423,6 +429,7 @@ class AssistantTools
 
         return match ($contents['type']) {
             'pdf' => $about + ['pdf_base64' => $contents['base64']],
+            'image' => $about + ['image_base64' => $contents['base64'], 'image_media_type' => $contents['media_type']],
             'text' => $about + ['text' => $contents['text']] + ($contents['truncated'] ? ['note' => 'Only the first '.number_format(GoogleDriveDocuments::MAX_TEXT_CHARACTERS).' characters are shown. Tell the user the rest is in the linked file.'] : []),
             default => $about + ['error' => $contents['reason']],
         };

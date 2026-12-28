@@ -17,6 +17,15 @@ class GoogleDriveDocuments
     /** Largest PDF passed to the assistant, which also keeps one request well under the Messages API size limit. */
     public const MAX_PDF_BYTES = 10_000_000;
 
+    /** Largest Word, Excel or PowerPoint file downloaded for text extraction; most of a large one is usually embedded pictures. */
+    public const MAX_OFFICE_BYTES = 25_000_000;
+
+    /** Largest photo passed to the assistant; its base64 form must stay under the API's 5 MB image limit. */
+    public const MAX_IMAGE_BYTES = 3_700_000;
+
+    /** Image types the Messages API accepts. */
+    private const IMAGES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
     private const FOLDER = 'application/vnd.google-apps.folder';
 
     /** Google's own file types, exported to a format the assistant can read. */
@@ -80,7 +89,7 @@ class GoogleDriveDocuments
     /**
      * One file's contents: extracted text, or the PDF itself.
      *
-     * @return array{type: 'text', text: string, truncated: bool}|array{type: 'pdf', base64: string}|array{type: 'unsupported', reason: string}
+     * @return array{type: 'text', text: string, truncated: bool}|array{type: 'pdf', base64: string}|array{type: 'image', media_type: string, base64: string}|array{type: 'unsupported', reason: string}
      */
     public function read(string $id): array
     {
@@ -99,11 +108,25 @@ class GoogleDriveDocuments
 
             return ['type' => 'pdf', 'base64' => base64_encode($this->download($id))];
         }
+        if (OfficeText::supports($mime)) {
+            if (($file['size'] ?? 0) > self::MAX_OFFICE_BYTES) {
+                return ['type' => 'unsupported', 'reason' => 'This file is too large to read here. Open it in Google Drive.'];
+            }
+
+            return $this->text(app(OfficeText::class)->extract($this->download($id), $mime));
+        }
+        if (in_array($mime, self::IMAGES, true)) {
+            if (($file['size'] ?? 0) > self::MAX_IMAGE_BYTES) {
+                return ['type' => 'unsupported', 'reason' => 'This image is too large to view here. Open it in Google Drive.'];
+            }
+
+            return ['type' => 'image', 'media_type' => $mime, 'base64' => base64_encode($this->download($id))];
+        }
         if (str_starts_with($mime, 'text/') || in_array($mime, ['application/json', 'application/csv'], true)) {
             return $this->text($this->download($id));
         }
 
-        return ['type' => 'unsupported', 'reason' => 'The assistant can read Google Docs, Sheets, Slides, PDFs and text files, not '.$mime.' files. Open it in Google Drive.'];
+        return ['type' => 'unsupported', 'reason' => 'The assistant can read Google and Office documents, spreadsheets and slides, PDFs, photos and text files, not '.$mime.' files. Open it in Google Drive.'];
     }
 
     public function link(string $id): string
