@@ -7,6 +7,7 @@ return [
     'address' => '1262 W. Bryn Mawr Ave, Chicago, IL 60660',
     'timezone' => 'America/Chicago',
     'documents_url' => 'https://drive.google.com/drive/folders/1XMLYnDQRZmxbejG50KfWQVxFJvpuuNjc',
+    'documents_folder_id' => env('DOCUMENTS_FOLDER_ID', '1XMLYnDQRZmxbejG50KfWQVxFJvpuuNjc'),
     'billing_enabled' => env('BILLING_ENABLED', false),
     'billing_start_month' => env('BILLING_START_MONTH'),
     'billing_issue_day' => (int) env('BILLING_ISSUE_DAY', 1),

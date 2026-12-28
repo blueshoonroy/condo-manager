@@ -38,6 +38,18 @@ class AssistantTools
         $date = fn (string $description): array => ['type' => 'string', 'description' => $description.' (YYYY-MM-DD).'];
         $limit = ['type' => 'integer', 'description' => 'Most rows to return (default 50, max '.self::MAX_ROWS.').'];
 
+        return [...$this->financeDefinitions($unit, $household, $date, $limit), ...$this->documentDefinitions()];
+    }
+
+    /**
+     * @param  array<string, string>  $unit
+     * @param  array<string, string>  $household
+     * @param  \Closure(string): array<string, string>  $date
+     * @param  array<string, string>  $limit
+     * @return list<array{name: string, description: string, input_schema: array<string, mixed>}>
+     */
+    private function financeDefinitions(array $unit, array $household, \Closure $date, array $limit): array
+    {
         return [
             ['name' => 'get_unit_balances', 'description' => 'What every unit owes right now: open invoice count, outstanding and overdue balance, and any part owed by former owners of the unit. The quickest way to answer "who owes money".',
                 'input_schema' => ['type' => 'object', 'properties' => (object) []]],
@@ -76,6 +88,44 @@ class AssistantTools
     }
 
     /**
+     * The Google Drive tools, offered only once the association folder is connected.
+     *
+     * @return list<array{name: string, description: string, input_schema: array<string, mixed>}>
+     */
+    private function documentDefinitions(): array
+    {
+        if (! $this->documents()->isConfigured()) {
+            return [];
+        }
+
+        return [
+            ['name' => 'search_documents', 'description' => 'Find files in the association\'s shared Google Drive folder: bylaws, declarations, rules, meeting minutes, insurance, contracts, reserve studies and so on. Matches file and folder names and the text inside the files. Leave the query out to list every file.',
+                'input_schema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string', 'description' => 'A few words to look for, e.g. "pet policy" or "2025 minutes".']]]],
+            ['name' => 'read_document', 'description' => 'Read one file from the association folder, by the id search_documents returned. Works for Google Docs, Sheets (first tab), Slides, PDFs and text files.',
+                'input_schema' => ['type' => 'object', 'properties' => ['file_id' => ['type' => 'string']], 'required' => ['file_id']]],
+        ];
+    }
+
+    /**
+     * Run a tool and shape its result as tool_result content: JSON text, or a PDF document block with a short note.
+     *
+     * @param  array<string, mixed>  $input
+     * @return string|list<array<string, mixed>>
+     */
+    public function resultContent(string $name, array $input): string|array
+    {
+        $result = $this->run($name, $input);
+        if (isset($result['pdf_base64'])) {
+            return [
+                ['type' => 'document', 'source' => ['type' => 'base64', 'media_type' => 'application/pdf', 'data' => $result['pdf_base64']], 'title' => $result['name']],
+                ['type' => 'text', 'text' => 'This is the PDF "'.$result['path'].'", last modified '.$result['modified'].'. Link: '.$result['link']],
+            ];
+        }
+
+        return json_encode($result, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
      * Run one tool and return its result.
      *
      * @param  array<string, mixed>  $input
@@ -94,6 +144,8 @@ class AssistantTools
             'get_budget_year' => $this->budgetYear((int) ($input['year'] ?? now('America/Chicago')->year)),
             'search_reimbursements' => $this->searchReimbursements($input),
             'get_building_services' => $this->buildingServices(),
+            'search_documents' => $this->searchDocuments((string) ($input['query'] ?? '')),
+            'read_document' => $this->readDocument((string) ($input['file_id'] ?? '')),
             default => ['error' => 'Unknown tool '.$name],
         };
     }
@@ -333,6 +385,52 @@ class AssistantTools
 
             return ['name' => $service->name, 'category' => $service->category] + array_intersect_key($details, array_flip(['contact', 'phone', 'email', 'website', 'notes']));
         })->all()];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function searchDocuments(string $query): array
+    {
+        $files = $this->documents()->files();
+        $query = trim($query);
+        if ($query !== '') {
+            $words = preg_split('/\s+/', mb_strtolower($query));
+            $byName = array_keys(array_filter($files, fn (array $file) => collect($words)->every(fn (string $word) => str_contains(mb_strtolower($file['path']), $word))));
+            $ids = array_values(array_unique([...$byName, ...$this->documents()->searchContents($query)]));
+            $files = array_values(array_intersect_key($files, array_flip($ids)));
+        }
+        $files = array_values($files);
+
+        return [
+            'matching_files' => count($files),
+            'files' => array_map(fn (array $file) => ['id' => $file['id'], 'path' => $file['path'], 'type' => $file['mime_type'], 'modified' => $file['modified'], 'link' => $this->documents()->link($file['id'])], array_slice($files, 0, self::MAX_ROWS)),
+            'truncated' => count($files) > self::MAX_ROWS,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function readDocument(string $id): array
+    {
+        $file = $this->documents()->files()[$id] ?? null;
+        if (! $file) {
+            return ['error' => 'No file with that id in the association folder. Use search_documents to find it.'];
+        }
+        $contents = $this->documents()->read($id);
+        $about = ['name' => $file['name'], 'path' => $file['path'], 'modified' => $file['modified'], 'link' => $this->documents()->link($id)];
+
+        return match ($contents['type']) {
+            'pdf' => $about + ['pdf_base64' => $contents['base64']],
+            'text' => $about + ['text' => $contents['text']] + ($contents['truncated'] ? ['note' => 'Only the first '.number_format(GoogleDriveDocuments::MAX_TEXT_CHARACTERS).' characters are shown. Tell the user the rest is in the linked file.'] : []),
+            default => $about + ['error' => $contents['reason']],
+        };
+    }
+
+    private function documents(): GoogleDriveDocuments
+    {
+        return app(GoogleDriveDocuments::class);
     }
 
     /**
