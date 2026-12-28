@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Http;
  */
 class GoogleDriveDocuments
 {
-    /** Longest text handed to the assistant from one document, about 30,000 words. */
-    public const MAX_TEXT_CHARACTERS = 150_000;
+    /** Longest text handed to the assistant from one document: about 60,000 words, enough for the full bylaws. */
+    public const MAX_TEXT_CHARACTERS = 300_000;
 
     /** Largest PDF passed to the assistant, which also keeps one request well under the Messages API size limit. */
     public const MAX_PDF_BYTES = 10_000_000;

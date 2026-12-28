@@ -101,7 +101,7 @@ class AssistantTools
         return [
             ['name' => 'search_documents', 'description' => 'Find files in the association\'s shared Google Drive folder: bylaws, declarations, rules, meeting minutes, insurance, contracts, invoices, financial reports, photos and so on. Matches file and folder names and the text inside the files. Leave the query out to list every file.',
                 'input_schema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string', 'description' => 'A few words to look for, e.g. "pet policy" or "2025 minutes".']]]],
-            ['name' => 'read_document', 'description' => 'Read one file from the association folder, by the id search_documents returned. Works for Google Docs, Sheets (first tab), Slides, Word, Excel and PowerPoint files, PDFs, photos and text files.',
+            ['name' => 'read_document', 'description' => 'Read one file from the association folder, by the id search_documents returned. Works for Google Docs, Sheets (first tab), Slides, Word, Excel and PowerPoint files, PDFs, photos and text files. When a file has a markdown copy (the same name ending in .md), read the .md copy: it is the cleanest text.',
                 'input_schema' => ['type' => 'object', 'properties' => ['file_id' => ['type' => 'string']], 'required' => ['file_id']]],
         ];
     }
