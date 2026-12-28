@@ -102,7 +102,7 @@ if (assistant) {
     const add = (role, text) => {
         hint.hidden = true;
         const bubble = document.createElement('p');
-        bubble.className = `assistant-message ${role}`;
+        bubble.className = `assistant-message ${role.split(" ").map(name => `is-${name}`).join(" ")}`;
         bubble.textContent = text;
         log.append(bubble);
         log.scrollTop = log.scrollHeight;
